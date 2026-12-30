@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Spotify Desk Spinner</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Doto:wght@700;900&display=swap">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#15202b;color:#f6f1e7;transition:background-color 1s;font-family:"Avenir Next","Trebuchet MS",sans-serif}
+#player{display:flex;height:100%;align-items:center}
+#info{width:42%;padding-left:5vw;box-sizing:border-box;word-wrap:break-word}
+#info{font-family:"Doto",monospace;font-weight:700}
+#song{font-size:5vw;font-weight:900;margin:0 0 2vw}
+#artist{font-size:3vw;margin:0 0 1vw}
+#album{font-size:2.4vw;margin:0;opacity:.75}
+svg{height:100%;width:8%;flex:none}
+#right{width:50%;display:flex;justify-content:center}
+#disc{width:42vw;height:42vw;max-width:85vh;max-height:85vh;border-radius:50%;background:#000 center/cover;border:1.2vw solid #000;position:relative;animation:spin 8s linear infinite;animation-play-state:paused}
+#disc:after{content:"";position:absolute;left:46%;top:46%;width:8%;height:8%;border-radius:50%;background:inherit;background:var(--bg,#15202b)}
+.playing #disc{animation-play-state:running}
+@keyframes spin{to{transform:rotate(360deg)}}
+#bar{display:flex;margin-top:3vw;padding-right:2vw}
+#bar i{flex:1;height:1.2vw;margin-right:.35vw;background:currentColor;opacity:.22}
+#bar i.on{opacity:1}
+#bar i.head{background:var(--accent,#f2b134);opacity:1}
+#sleep{position:fixed;top:0;right:0;bottom:0;left:0;background:#04070b;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity 1.5s}
+#sleep.on{opacity:1}
+#night{position:relative;width:30vmin;height:30vmin}
+#night svg{width:100%;height:100%;fill:#c9c3a5}
+#night b{position:absolute;left:75%;top:10%;font:900 7vmin "Doto",monospace;color:#8fa3bd;opacity:0;animation:z 4.5s linear infinite}
+#night b:nth-of-type(2){animation-delay:1.5s}
+#night b:nth-of-type(3){animation-delay:3s}
+@keyframes z{0%{opacity:0;transform:translate(0,0) scale(.6)}25%{opacity:1}100%{opacity:0;transform:translate(14vmin,-18vmin) scale(1.5)}}
+#player{transition:opacity .5s}
+#night{transition:opacity .3s}
+#fx{position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none}
+#setup{position:fixed;left:0;right:0;bottom:0;padding:12px;text-align:center;background:#000}
+input,button{font-size:16px;padding:8px;margin:4px}
+</style>
+</head>
+<body>
+<div id="player">
+  <div id="info">
+    <p id="song">Song</p>
+    <p id="artist">Music artist</p>
+    <p id="album">Album</p>
+    <div id="bar"></div>
+  </div>
+  <svg viewBox="0 0 40 400" preserveAspectRatio="none"><path id="wave" d="M20 0L20 400" fill="none" stroke="#f6f1e7" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+  <div id="right"><div id="disc"></div></div>
+</div>
+<div id="sleep"><div id="night"><svg id="moon" viewBox="0 0 16 16"></svg><b>Z</b><b>Z</b><b>Z</b></div></div>
+<canvas id="fx"></canvas>
+<div id="setup">
+  <div id="msg">Paste your Spotify Client ID, then connect.</div>
+  <input id="cid" placeholder="Client ID">
+  <button id="go">Connect Spotify</button>
+  <button id="demo">Try demo</button>
+</div>
+<script>
+var REDIRECT = location.origin + location.pathname;
+var $ = function (id) { return document.getElementById(id); };
+function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+function b64(bytes) {
+  return btoa(String.fromCharCode.apply(null, new Uint8Array(bytes)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+}
+
+$('cid').value = get('cid') || '';
+$('go').onclick = async function () {
+  var id = $('cid').value.trim();
+  if (!id) return;
+  var verifier = b64(crypto.getRandomValues(new Uint8Array(64)));
+  set('cid', id); set('verifier', verifier);
+  var hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: id, response_type: 'code', redirect_uri: REDIRECT,
+    scope: 'user-read-currently-playing',
+    code_challenge_method: 'S256', code_challenge: b64(hash)
+  });
+};
+
+async function token(params) {
+  params.client_id = get('cid');
+  var res = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', body: new URLSearchParams(params)
+  });
+  var data = await res.json();
+  if (!res.ok) {
+    if (data.error === 'invalid_grant') set('refresh', '');
+    throw new Error(data.error_description || 'Sign-in failed');
+  }
+  set('access', data.access_token);
+  set('expires', Date.now() + (data.expires_in - 60) * 1000);
+  if (data.refresh_token) set('refresh', data.refresh_token);
+}
+
+function showSetup(text) {
+  $('setup').style.display = 'block';
+  if (text) $('msg').textContent = text;
+}
+
+// Picks the most vivid common color on the cover, then darkens it for the text
+function tint(url) {
+  var img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = function () {
+    var c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = c.height = 32;
+    x.drawImage(img, 0, 0, 32, 32);
+    var d = x.getImageData(0, 0, 32, 32).data, groups = {}, best = null;
+    for (var i = 0; i < d.length; i += 4) {
+      var r = d[i], g = d[i + 1], b = d[i + 2];
+      var vivid = Math.max(r, g, b) - Math.min(r, g, b);
+      var key = (r >> 5) + ',' + (g >> 5) + ',' + (b >> 5);
+      var q = groups[key] || (groups[key] = { score: 0, n: 0, r: 0, g: 0, b: 0 });
+      q.score += vivid * vivid + 100; q.n++; q.r += r; q.g += g; q.b += b;
+      if (!best || q.score > best.score) best = q;
+    }
+    var rgb = [best.r / best.n, best.g / best.n, best.b / best.n];
+    var scale = Math.min(1, 100 / Math.max(rgb[0], rgb[1], rgb[2], 1));
+    var color = 'rgb(' + rgb.map(function (v) { return Math.round(v * scale); }).join(',') + ')';
+    document.body.style.backgroundColor = color;
+    document.documentElement.style.backgroundColor = color;
+    document.documentElement.style.setProperty('--bg', color);
+    // Leading dot: a bright version of the same color, so it matches but stands out
+    var peak = Math.max(rgb[0], rgb[1], rgb[2], 1);
+    var bright = rgb.map(function (v) { return Math.round(v / peak * 185 + 70); });
+    document.documentElement.style.setProperty('--accent', 'rgb(' + bright.join(',') + ')');
+  };
+  img.src = url;
+}
+
+var lastCover = '';
+
+// Track change effect: the old text breaks into dots, then the new text forms
+var timers = {};
+function morph(id, text) {
+  var el = $(id);
+  if (el.getAttribute('data-text') === text) return;
+  el.setAttribute('data-text', text);
+  var old = el.textContent, step = 0, steps = 24;
+  clearInterval(timers[id]);
+  timers[id] = setInterval(function () {
+    step++;
+    var src = step <= steps / 2 ? old : text;
+    var amount = 1 - Math.abs(step - steps / 2) / (steps / 2);
+    el.textContent = step >= steps ? text : src.split('').map(function (ch) {
+      return ch !== ' ' && Math.random() < amount ? '.:*#+'.charAt(Math.floor(Math.random() * 5)) : ch;
+    }).join('');
+    if (step >= steps) clearInterval(timers[id]);
+  }, 35);
+}
+
+// Progress bar: counts forward between Spotify checks
+var position = 0, duration = 0, last = Date.now();
+for (var n = 0; n < 24; n++) $('bar').appendChild(document.createElement('i'));
+setInterval(function () {
+  var now = Date.now();
+  if (document.body.classList.contains('playing')) position += now - last;
+  last = now;
+  var lit = duration ? Math.floor(position / duration * 24) : 0;
+  [].forEach.call($('bar').children, function (dot, i) { var head = Math.min(lit, 23);
+    dot.className = duration && i === head ? 'head' : i < head ? 'on' : ''; });
+}, 200);
+
+// Sleep mode: a crescent moon made of dots, shown after music stops for a while
+var dots = '', moonDots = [];
+for (var my = 0; my < 16; my++) {
+  for (var mx = 0; mx < 16; mx++) {
+    var inMoon = Math.hypot(mx - 7.5, my - 7.5) < 7.6;
+    var inBite = Math.hypot(mx - 11.5, my - 5) < 6.2;
+    if (inMoon && !inBite) moonDots.push([mx + 0.5, my + 0.5]);
+    if (inMoon && !inBite) dots += '<circle cx="' + (mx + 0.5) + '" cy="' + (my + 0.5) + '" r=".4"/>';
+  }
+}
+$('moon').innerHTML = dots;
+
+// Transition: dots swirl between the song display and the moon
+var asleep = false, frame = 0;
+function displayPoints() {
+  var points = [];
+  function scatter(el, count) {
+    var r = el.getBoundingClientRect();
+    for (var i = 0; i < count; i++) points.push([r.left + Math.random() * r.width, r.top + Math.random() * r.height]);
+  }
+  scatter($('song'), 90); scatter($('artist'), 50); scatter($('album'), 40); scatter($('bar'), 30);
+  var disc = $('disc'), box = disc.getBoundingClientRect();
+  for (var i = 0; i < 190; i++) {
+    var a = Math.random() * 6.283, d = Math.sqrt(Math.random()) * disc.offsetWidth / 2;
+    points.push([box.left + box.width / 2 + Math.cos(a) * d, box.top + box.height / 2 + Math.sin(a) * d]);
+  }
+  return points;
+}
+
+function fly(toSleep) {
+  var c = $('fx'), x = c.getContext('2d'), start = null;
+  cancelAnimationFrame(frame);
+  c.width = innerWidth; c.height = innerHeight;
+  var r = $('moon').getBoundingClientRect(), cell = r.width / 16;
+  var parts = displayPoints().map(function (p, i) {
+    var m = moonDots[i % moonDots.length];
+    return { from: p, to: [r.left + m[0] * cell, r.top + m[1] * cell], delay: Math.random() * 0.3, swirl: (Math.random() - 0.5) * cell * 14 };
+  });
+  $('night').style.opacity = 0;
+  $('player').style.opacity = 0;
+  $('sleep').className = toSleep ? 'on' : '';
+  function step(ms) {
+    if (start === null) start = ms;
+    var t = Math.min((ms - start) / 1600, 1);
+    x.clearRect(0, 0, c.width, c.height);
+    x.fillStyle = '#c9c3a5';
+    parts.forEach(function (q) {
+      var k = Math.max(0, Math.min((t - q.delay) / 0.7, 1));
+      k = k * k * (3 - 2 * k);
+      if (!toSleep) k = 1 - k;
+      var bend = Math.sin(k * Math.PI) * q.swirl;
+      x.beginPath();
+      x.arc(q.from[0] + (q.to[0] - q.from[0]) * k + bend, q.from[1] + (q.to[1] - q.from[1]) * k - bend, 1.5 + k * (cell * 0.4 - 1.5), 0, 7);
+      x.fill();
+    });
+    if (t < 1) { frame = requestAnimationFrame(step); return; }
+    x.clearRect(0, 0, c.width, c.height);
+    if (toSleep) $('night').style.opacity = 1;
+    else {
+      $('player').style.opacity = 1;
+      ['song', 'artist', 'album'].forEach(function (id) {
+        var text = $(id).getAttribute('data-text') || $(id).textContent;
+        $(id).setAttribute('data-text', '');
+        morph(id, text);
+      });
+    }
+  }
+  frame = requestAnimationFrame(step);
+}
+
+var sleepAfter = 30000, awakeAt = Date.now();
+setInterval(function () {
+  var busy = document.body.classList.contains('playing') || $('setup').style.display !== 'none';
+  if (busy) awakeAt = Date.now();
+  var tired = Date.now() - awakeAt > sleepAfter;
+  if (tired !== asleep) { asleep = tired; fly(tired); }
+}, 500);
+
+async function update() {
+  var wait = 5000;
+  try {
+    if (!get('refresh')) return showSetup();
+    if (Date.now() > Number(get('expires'))) {
+      await token({ grant_type: 'refresh_token', refresh_token: get('refresh') });
+    }
+    var res = await fetch('https://api.spotify.com/v1/me/player/currently-playing', {
+      headers: { Authorization: 'Bearer ' + get('access') }
+    });
+    if (res.status === 401) set('expires', 0);
+    else if (res.status === 429) wait = (Number(res.headers.get('Retry-After')) || 30) * 1000;
+    else if (res.status === 204) document.body.className = '';
+    else if (!res.ok) showSetup('Spotify error ' + res.status + '. Check Premium and your app settings.');
+    else {
+      var data = await res.json();
+      var t = data.item;
+      $('setup').style.display = 'none';
+      document.body.className = data.is_playing ? 'playing' : '';
+      if (t && t.album) {
+        morph('song', t.name);
+        morph('artist', t.artists.map(function (a) { return a.name; }).join(', '));
+        morph('album', t.album.name);
+        position = data.progress_ms || 0;
+        duration = t.duration_ms;
+        last = Date.now();
+        var cover = t.album.images[0] && t.album.images[0].url;
+        if (cover && cover !== lastCover) {
+          lastCover = cover;
+          $('disc').style.backgroundImage = 'url("' + cover + '")';
+          tint(cover);
+        }
+      }
+    }
+  } catch (e) {
+    if (!get('refresh')) return showSetup(e.message + '. Connect again.');
+  }
+  setTimeout(update, wait);
+}
+
+async function start() {
+  var code = new URLSearchParams(location.search).get('code');
+  if (code) {
+    history.replaceState(null, '', REDIRECT);
+    try {
+      await token({ grant_type: 'authorization_code', code: code, redirect_uri: REDIRECT, code_verifier: get('verifier') });
+    } catch (e) { return showSetup(e.message); }
+  }
+  update();
+}
+
+// Simulated waveform: grows while playing, flattens to a straight line when paused
+var level = 0;
+function drawWave(ms) {
+  var target = document.body.className === 'playing' ? 1 : 0;
+  level += (target - level) * 0.06;
+  if (level < 0.005) level = 0;
+  var t = ms / 1000, d = '';
+  for (var y = 0; y <= 400; y += 4) {
+    var edge = Math.sin(Math.PI * y / 400);
+    var pulse = 0.7 + 0.3 * Math.sin(t * 7);
+    var x = 20 + level * edge * pulse *
+      (9 * Math.sin(y / 17 + t * 5) + 6 * Math.sin(y / 7 - t * 8) + 3 * Math.sin(y / 3.5 + t * 11));
+    d += (y ? 'L' : 'M') + x.toFixed(1) + ' ' + y;
+  }
+  $('wave').setAttribute('d', d);
+  requestAnimationFrame(drawWave);
+}
+requestAnimationFrame(drawWave);
+
+// Demo: two made-up songs that take turns, tap the screen to pause or play
+var demos = [
+  ['Paper Lanterns', 'The Demo Tapes', 'Test Pressing', '#d63d6b', '#f2b134'],
+  ['Night Shift', 'Desk Lamp Club', 'After Hours', '#2457c5', '#1f9e95']
+];
+function demoTrack(i) {
+  var d = demos[i % 2], c = document.createElement('canvas'), x = c.getContext('2d');
+  c.width = c.height = 300;
+  x.fillStyle = d[3]; x.fillRect(0, 0, 300, 300);
+  x.fillStyle = d[4]; x.fillRect(150, 0, 150, 190);
+  var url = c.toDataURL();
+  $('disc').style.backgroundImage = 'url("' + url + '")';
+  tint(url);
+  morph('song', d[0]); morph('artist', d[1]); morph('album', d[2]);
+  position = 0; duration = 10000;
+}
+$('demo').onclick = function (ev) {
+  ev.stopPropagation();
+  var i = 0;
+  sleepAfter = 5000;
+  $('setup').style.display = 'none';
+  document.body.className = 'playing';
+  demoTrack(i);
+  setInterval(function () { if (position >= duration) demoTrack(++i); }, 200);
+  document.body.onclick = function () { document.body.classList.toggle('playing'); };
+};
+
+function stayAwake() {
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {});
+}
+document.addEventListener('visibilitychange', stayAwake);
+document.addEventListener('click', stayAwake);
+stayAwake();
+start();
+</script>
+</body>
+</html>
